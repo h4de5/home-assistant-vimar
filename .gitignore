@@ -7,3 +7,12 @@ examples/credentials.cfg
 .vs
 .venv
 venv
+
+# local debug helpers and browser-pid files - never part of the integration
+session.pid
+chrome-web-protocol.sh
+climate-only-get.py
+
+# internal documentation (local test setups, hardware notes)
+/docs-internal/
+secrets.env
