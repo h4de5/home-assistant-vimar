@@ -16,3 +16,4 @@ climate-only-get.py
 # internal documentation (local test setups, hardware notes)
 /docs-internal/
 secrets.env
+opencode.json
