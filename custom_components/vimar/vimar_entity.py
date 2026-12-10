@@ -1,5 +1,6 @@
 """Insteon base entity."""
 
+import asyncio
 import logging
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
@@ -145,6 +146,61 @@ class VimarEntity(CoordinatorEntity):
                 self.request_statemachine_update()
 
         # TODO - call async_add_executor_job with asyncio.gather maybe?
+
+    async def async_change_state_sequence(self, writes, *, skip_if_unchanged=False):
+        """Send writes sequentially with optional pauses.
+
+        Climate writes must follow the order the web UI uses: parameters first,
+        mode last, with a small delay between them. Firing them in parallel can
+        leave the thermostat in a half-applied state.
+        """
+        if self._vimarconnection is None:
+            self._logger.warning("Vimar connection not available")
+            return
+        for write in writes:
+            status_name = getattr(write, "state", None) or write[0]
+            new_value = getattr(write, "value", None) if hasattr(write, "value") else write[1]
+            if hasattr(write, "pause_after"):
+                pause = write.pause_after
+            elif hasattr(write, "pause"):
+                pause = write.pause
+            elif len(write) > 2:
+                pause = write[2]
+            else:
+                pause = 0.0
+            if not self.has_state(status_name):
+                continue
+            old_value = self.get_state(status_name)
+            new_value = str(new_value)
+            self._device["status"][status_name]["status_value"] = new_value
+            if old_value == new_value and skip_if_unchanged:
+                continue
+            self._logger.debug(
+                "Vimar %s changing %s from %s to %s (seq)",
+                self.name,
+                status_name,
+                old_value,
+                new_value,
+            )
+            optionals = self._vimarconnection.get_optionals_param(status_name)
+            status_id = self._device["status"][status_name]["status_id"]
+            self._logger.debug(
+                "Vimar %s send %s=%s status_id=%s optionals=%s",
+                self.name,
+                status_name,
+                new_value,
+                status_id,
+                optionals,
+            )
+            await self.hass.async_add_executor_job(
+                self._vimarconnection.set_device_status,
+                status_id,
+                new_value,
+                optionals,
+            )
+            if pause and pause > 0:
+                await asyncio.sleep(pause)
+        self.request_statemachine_update()
 
     def get_state(self, state):
         """Get state of the local device state."""
