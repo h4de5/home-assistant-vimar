@@ -80,3 +80,14 @@ The way to find out how attributes are set, is similar. The main difference is, 
 Anything you can ;)
 
 Currently looking for someone to explain/implement `config_flow.py` or `reproduce_state.py` and to help me get the integration into [HACS](https://hacs.xyz/).
+
+## Release
+
+Releases are created by `.github/workflows/release.yml` on pushes to `master`.
+The workflow reads `custom_components/vimar/manifest.json` `version` and creates
+a GitHub release/tag only when that version differs from the latest release.
+
+Before requesting or merging a release-relevant pull request, bump
+`custom_components/vimar/manifest.json` `version` to the next release version.
+If a merge request is requested and the version was not bumped, the agent must
+point this out or bump the version as part of the requested work.
