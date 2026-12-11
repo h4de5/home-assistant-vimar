@@ -85,6 +85,15 @@ class VimarClimate(VimarEntity, ClimateEntity):
         return 0.1
 
     @property
+    def target_temperature_step(self):
+        """Return the supported step of target temperature.
+
+        Home Assistant reads this name, not the native_ variant; without it the frontend
+        falls back to 0.5 °C steps.
+        """
+        return self.native_target_temperature_step
+
+    @property
     def native_temperature_unit(self):
         """Return unit of temperature measurement for the system."""
         if self.has_state("unita"):

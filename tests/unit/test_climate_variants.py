@@ -6,7 +6,13 @@ import pytest
 
 pytest.importorskip("homeassistant.components.climate.const")
 
-from homeassistant.components.climate.const import HVACMode  # noqa: E402
+from homeassistant.components.climate.const import (  # noqa: E402
+    FAN_HIGH,
+    FAN_LOW,
+    FAN_MEDIUM,
+    FAN_ON,
+    HVACMode,
+)
 
 from custom_components.vimar.climate_variants.fancoil import FancoilClimate  # noqa: E402
 from custom_components.vimar.climate_variants.thermostat import ThermostatClimate  # noqa: E402
@@ -101,20 +107,119 @@ def test_thermostat_reads_modes_from_vimar_state() -> None:
     )
 
 
+def fancoil_states(**overrides: str) -> dict[str, str]:
+    """Return the state map of a CH_HVAC_NoZonaNeutra fancoil."""
+    states = {
+        "funzionamento": "1",
+        "setpoint": "21.00",
+        "temporizzazione": "0",
+        "regolazione": "2",
+        "modalita_fancoil": "1",
+        "velocita_fancoil": "0",
+        "temperatura_misurata": "20.50",
+        "stato_principale_riscaldamento on/off": "1",
+        "stato_principale_condizionamento on/off": "0",
+    }
+    states.update(overrides)
+    return states
+
+
+def writes_of(plan) -> list[tuple[str, str]]:
+    """Return a plan as (state, value) pairs."""
+    return [(write.state, write.value) for write in plan]
+
+
+def test_fancoil_off_writes_only_the_mode() -> None:
+    """A setpoint write would switch the fancoil back on, so off sends the mode alone."""
+    variant = FancoilClimate(FakeEntity(fancoil_states()))
+
+    assert writes_of(variant.save_plan(hvac_mode=HVACMode.OFF)) == [("funzionamento", "6")]
+
+
+def test_fancoil_auto_keeps_season_and_skips_setpoint() -> None:
+    """Auto keeps the current season and does not resend the setpoint."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(regolazione="1")))
+
+    assert writes_of(variant.save_plan(hvac_mode=HVACMode.AUTO)) == [
+        ("regolazione", "1"),
+        ("funzionamento", "0"),
+    ]
+
+
+@pytest.mark.parametrize(("hvac_mode", "season"), [(HVACMode.HEAT, "2"), (HVACMode.COOL, "1")])
+def test_fancoil_heat_cool_select_manual_mode(hvac_mode: HVACMode, season: str) -> None:
+    """Heat and cool select manual mode and resend a comfort setpoint without SYNCDB."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(funzionamento="6")))
+    plan = variant.save_plan(hvac_mode=hvac_mode)
+
+    assert writes_of(plan) == [
+        ("regolazione", season),
+        ("funzionamento", "1"),
+        ("setpoint", "21.00"),
+    ]
+    assert plan[-1].optionals == "NO-OPTIONALS"
+
+
+def test_fancoil_heat_skips_antifreeze_setpoint() -> None:
+    """While off the web server reports the antifreeze setpoint; it is not written back."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(funzionamento="6", setpoint="4.50")))
+
+    assert writes_of(variant.save_plan(hvac_mode=HVACMode.HEAT)) == [
+        ("regolazione", "2"),
+        ("funzionamento", "1"),
+    ]
+
+
+def test_fancoil_heat_reads_back_as_heat() -> None:
+    """Manual mode reads back as the selected season, not as auto."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(funzionamento="1", regolazione="2")))
+
+    assert variant.hvac_mode == HVACMode.HEAT
+    assert variant.is_on
+
+
+def test_fancoil_temperature_change_writes_setpoint_and_timer() -> None:
+    """A new setpoint is sent without SYNCDB and followed by temporizzazione=1."""
+    variant = FancoilClimate(FakeEntity(fancoil_states()))
+    plan = variant.save_plan(target_temperature=21.5)
+
+    assert writes_of(plan) == [("setpoint", "21.5"), ("temporizzazione", "1")]
+    assert plan[0].optionals == "NO-OPTIONALS"
+    assert plan[1].optionals is None
+
+
+def test_fancoil_fan_change_writes_only_fan_states() -> None:
+    """A fan change does not resend setpoint, season or mode."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(funzionamento="6", setpoint="4.50")))
+
+    assert writes_of(variant.fan_plan(FAN_MEDIUM)) == [
+        ("modalita_fancoil", "1"),
+        ("velocita_fancoil", "66"),
+    ]
+
+
 @pytest.mark.parametrize(
-    ("hvac_mode", "mode", "season"),
+    ("speed", "fan_mode"),
     [
-        (HVACMode.HEAT, "0", "2"),
-        (HVACMode.COOL, "0", "1"),
-        (HVACMode.AUTO, "0", "1"),
-        (HVACMode.OFF, "6", "1"),
+        ("0", FAN_ON),
+        ("33", FAN_LOW),
+        ("34", FAN_LOW),
+        ("66", FAN_MEDIUM),
+        ("67", FAN_MEDIUM),
+        ("100", FAN_HIGH),
     ],
 )
-def test_fancoil_modes_match_vimar_save_plan(hvac_mode: HVACMode, mode: str, season: str) -> None:
-    """Fancoil heat/cool/auto/off retain its generation-II mode mapping."""
-    variant = FancoilClimate(FakeEntity(thermostat_states(regolazione="1", funzionamento="6")))
-    plan = {write.state: write.value for write in variant.save_plan(hvac_mode=hvac_mode)}
+def test_fancoil_fan_speed_read_back(speed: str, fan_mode: str) -> None:
+    """The bus rounds the written speed (66 comes back as 67)."""
+    variant = FancoilClimate(FakeEntity(fancoil_states(velocita_fancoil=speed)))
 
-    assert plan["funzionamento"] == mode
-    assert plan["regolazione"] == season
-    assert plan["centralizzato"] == "1"
+    assert variant.fan_mode == fan_mode
+
+
+def test_fancoil_automatic_fan_is_not_reported_as_off() -> None:
+    """modalita_fancoil=0 is automatic speed in Interblocco mode, not off."""
+    variant = FancoilClimate(
+        FakeEntity(fancoil_states(modalita_fancoil="0", velocita_fancoil="33"))
+    )
+
+    assert variant.fan_mode == FAN_LOW

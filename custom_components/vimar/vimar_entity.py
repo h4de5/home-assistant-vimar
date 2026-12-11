@@ -182,7 +182,9 @@ class VimarEntity(CoordinatorEntity):
                 old_value,
                 new_value,
             )
-            optionals = self._vimarconnection.get_optionals_param(status_name)
+            optionals = getattr(write, "optionals", None) or (
+                self._vimarconnection.get_optionals_param(status_name)
+            )
             status_id = self._device["status"][status_name]["status_id"]
             self._logger.debug(
                 "Vimar %s send %s=%s status_id=%s optionals=%s",
