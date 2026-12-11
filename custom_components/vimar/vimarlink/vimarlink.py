@@ -6,6 +6,7 @@ import logging
 import os
 import ssl
 import sys
+import threading
 import xml.etree.ElementTree as xmlTree
 from collections.abc import Callable
 from typing import TypedDict
@@ -353,8 +354,16 @@ class VimarLink:
 
         return self._request_vimar(post, "vimarbyweb/modules/system/dpadaction.php", headers)
 
+    # the web server drops or reorders SETVALUE requests that arrive concurrently, e.g.
+    # a script switching off several climates at once; one request at a time
+    _write_lock = threading.RLock()
+
     def set_device_status(self, object_id, status, optionals="NO-OPTIONALS"):
         """Set a given status for one device."""
+        with self._write_lock:
+            return self._set_device_status(object_id, status, optionals)
+
+    def _set_device_status(self, object_id, status, optionals):
         post = (
             '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/">'
             '<soapenv:Body><service-runonelement xmlns="urn:xmethods-dpadws">'

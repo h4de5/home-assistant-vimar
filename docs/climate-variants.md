@@ -60,8 +60,8 @@ Fancoil (new generation):
 | HA mode | `funzionamento` | `regolazione` |
 |---|---|---|
 | off | `6` | unchanged |
-| heat | `0` (auto) | `2` |
-| cool | `0` (auto) | `1` |
+| heat | `1` (manual) | `2` |
+| cool | `1` (manual) | `1` |
 | auto | `0` | unchanged |
 | manual | `1` | unchanged |
 
@@ -69,15 +69,18 @@ The constants live in `const.py` (`VIMAR_CLIMATE_*_I` for the thermostat,
 `VIMAR_CLIMATE_*_II` for the fancoil).
 
 Readback checks `off`, then `auto`, then uses `stagione`/`regolazione` to choose
-`heat` or `cool`. Setting `heat` or `cool` writes `auto`, not VIMAR's `manual`;
-consequently `funzionamento=auto` reads back as HA `auto`, not which of `heat`,
-`cool`, or `auto` selected it. With a non-off, non-auto `funzionamento`, readback
-falls back to `heat`/`cool` based on the season state.
+`heat` or `cool`. On the thermostat, setting `heat` or `cool` writes `auto`, not
+VIMAR's `manual`; consequently `funzionamento=auto` reads back as HA `auto`, not which
+of `heat`, `cool`, or `auto` selected it. The fancoil writes `manual` for `heat` and
+`cool`: in `auto` it follows its weekly program and the selected season has no visible
+effect. With a non-off, non-auto `funzionamento`, readback falls back to `heat`/`cool`
+based on the season state.
 
 `HVACMode.MANUAL` does not exist in Home Assistant. `manual` above is the VIMAR
 `funzionamento` code, and a plain `set_temperature` request selects it. A plain
 `set_temperature` request preserves currently selected `stagione`, sends `centralizzato=1`,
-and writes `setpoint` with `SYNCDB`.
+and writes `setpoint` with `SYNCDB`. The fancoil writes `setpoint` with `NO-OPTIONALS`
+(see [Fancoil plan](#fancoil-plan)).
 
 ## Save plan
 
@@ -102,12 +105,37 @@ Thermostat plan, as recorded from the web UI (see [bus-protocol.md](bus-protocol
 | 5 | `centralizzato` | `1` | `SYNCDB` | 0.2 s |
 | 6 | `funzionamento` | new or current mode | `NO-OPTIONALS` | 0.5 s |
 
-Fancoil plan: `setpoint`, `unita`, `regolazione`, `modalita_fancoil`/`velocita_fancoil`
-when a fan mode was requested, `centralizzato` (`1`), then `funzionamento` last.
-
 Writing the mode last and with a delay is not cosmetic. The web UI keeps a one second
 poll running; if the mode arrives before its parameters, both the thermostat and any
 open browser tab can observe a combination the UI would never produce.
+
+### Fancoil plan
+
+The fancoil does not take the whole tuple: it reacts to every single write, and any
+`setpoint` write switches it back to manual (= on). `FancoilClimate.save_plan()`
+therefore sends only the states that belong to the requested change:
+
+| change | writes |
+|---|---|
+| off | `funzionamento=6` |
+| auto | `regolazione` (current season), `funzionamento=0` |
+| heat / cool | `regolazione` (`2`/`1`), `funzionamento=1`, `setpoint` (current) if it is ≥ 7 °C |
+| temperature | `setpoint` (new), `temporizzazione=1` |
+| fan mode | `modalita_fancoil`, `velocita_fancoil` |
+
+`setpoint` is sent with `NO-OPTIONALS`, as the web UI does for this family
+(`StateWrite.optionals`); with `SYNCDB` the web server stores the value but does not
+forward it to the physical thermostat. `temporizzazione=1` after the setpoint makes the
+web server forward it. While the device is off the web server reports the antifreeze
+setpoint (e.g. `4.5`); `heat`/`cool` do not write that value back.
+
+`velocita_fancoil` reads back rounded by the bus (`66` comes back as `67`), so the fan
+mode splits halfway between the written speeds `33`/`66`/`100`. `modalita_fancoil=0`
+is automatic speed in "Interblocco" mode and is not reported as fan `off`.
+
+Requests to the web server are serialized in `VimarLink.set_device_status()`: the web
+server drops or reorders `SETVALUE` requests that arrive concurrently, e.g. from a
+script that switches off several climates at once.
 
 ## Supported modes
 
@@ -125,11 +153,11 @@ mode list at `INFO` level so a wrong classification can be reported.
 
 ## Open points
 
-* Only the thermostat variant has been verified against a live device (heating and
-  cooling, `stagione`, mode codes of the old generation). The fancoil variant follows
-  the states and codes that were reported by users (object ids `62791`…`62835` in
-  `climate.py` history) and the "generation II" template, but has not been exercised
-  here.
+* The thermostat variant has been verified against a live device (heating and
+  cooling, `stagione`, mode codes of the old generation). The fancoil variant has been
+  verified on `CH_HVAC_NoZonaNeutra` 2-pipe fancoils behind a 01946 web server
+  (heating, off, temperature, fan speed). Cooling and fancoils with a neutral zone
+  have not been exercised.
 * Issue #100 reports that `current_temperature` gets stuck while the browser keeps
   working. The web UI refreshes the measured temperature through its own poll plus a
   `GETVALUE` on the temperature object, so the value is not only delivered by the

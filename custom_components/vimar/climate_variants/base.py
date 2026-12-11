@@ -50,12 +50,14 @@ class StateWrite:
     """One SETVALUE request of a save sequence.
 
     ``pause`` is the delay *before* the request is sent, ``value`` of ``None`` keeps
-    whatever the device reports right now.
+    whatever the device reports right now. ``optionals`` overrides the SOAP optionals
+    that ``VimarLink.get_optionals_param()`` would pick for the state.
     """
 
     state: str
     value: str | None = None
     pause: float = 0.0
+    optionals: str | None = None
 
 
 class ClimateVariant:
@@ -162,6 +164,11 @@ class ClimateVariant:
         return (UnitOfTemperature.CELSIUS, UnitOfTemperature.FAHRENHEIT)[
             self.value(STATE_UNIT, "0") == "1"
         ]
+
+    @property
+    def is_on(self) -> bool:
+        """Return True unless the device is off."""
+        return self.value(STATE_MODE) != self.mode_off
 
     @property
     def hvac_mode(self):

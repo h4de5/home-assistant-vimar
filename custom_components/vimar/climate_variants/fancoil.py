@@ -16,6 +16,7 @@ from homeassistant.components.climate.const import (
     FAN_OFF,
     FAN_ON,
     HVACAction,
+    HVACMode,
 )
 
 from ..const import (
@@ -27,7 +28,6 @@ from ..const import (
 )
 from .base import (
     SAVE_GAP,
-    STATE_CENTRALIZED,
     STATE_CONDITIONING,
     STATE_FAN_MODE,
     STATE_FAN_SPEED,
@@ -35,6 +35,8 @@ from .base import (
     STATE_MODE,
     STATE_OUTPUT,
     STATE_REGULATION,
+    STATE_SETPOINT,
+    STATE_TIMER,
     ClimateVariant,
     StateWrite,
 )
@@ -42,6 +44,14 @@ from .base import (
 _LOGGER = logging.getLogger(__name__)
 
 FAN_SPEED_BY_MODE = {FAN_LOW: "33", FAN_MEDIUM: "66", FAN_HIGH: "100"}
+
+# the web UI sends the fancoil setpoint without SYNCDB; with SYNCDB the web server
+# stores the value but does not forward it to the physical thermostat
+SETPOINT_OPTIONALS = "NO-OPTIONALS"
+
+# while off the web server reports the antifreeze setpoint (e.g. 4.5); below this
+# value the setpoint is not a comfort value and is not written back
+MIN_COMFORT_SETPOINT = 7.0
 
 
 class FancoilClimate(ClimateVariant):
@@ -98,25 +108,27 @@ class FancoilClimate(ClimateVariant):
 
     @property
     def fan_mode(self):
-        """Return the current fan mode."""
-        if self.has(STATE_FAN_MODE) and self.value(STATE_FAN_MODE) == "0":
-            return FAN_OFF
+        """Return the current fan mode.
 
+        ``modalita_fancoil=0`` is not used for ``off``: in "Interblocco" mode it means
+        automatic speed. The speed is read back rounded by the bus (66 comes back as
+        67), so the ranges split halfway between the written speeds 33/66/100.
+        """
         if not self.has(STATE_FAN_SPEED):
             return None
 
         speed = self.number(STATE_FAN_SPEED)
         if speed == 0:
             return FAN_ON
-        if speed <= 33:
+        if speed < 50:
             return FAN_LOW
-        if speed <= 66:
+        if speed < 83:
             return FAN_MEDIUM
         return FAN_HIGH
 
     def fan_plan(self, fan_mode) -> list[StateWrite]:
-        """Return the complete ordered plan for a fan mode change."""
-        return self.save_plan(fan_mode=fan_mode)
+        """Return the writes for a fan mode change."""
+        return self.fan_writes(fan_mode)
 
     def fan_writes(self, fan_mode) -> list[StateWrite]:
         """Return the fan states to write for a requested fan mode."""
@@ -136,18 +148,58 @@ class FancoilClimate(ClimateVariant):
             writes.append(StateWrite(STATE_FAN_SPEED, speed, SAVE_GAP))
         return writes
 
-    def save_plan(self, *, hvac_mode=None, target_temperature=None, fan_mode=None):
-        """Return the ordered writes including the fan states."""
-        writes = super().save_plan(hvac_mode=hvac_mode, target_temperature=target_temperature)
+    def mode_value(self, hvac_mode):
+        """Return the mode code to write for a Home Assistant mode.
 
-        fan = self.fan_writes(fan_mode)
-        if not fan:
+        ``heat`` and ``cool`` select manual mode: in auto mode the fancoil follows its
+        weekly program and the selected season has no visible effect.
+        """
+        if hvac_mode in (HVACMode.HEAT, HVACMode.COOL):
+            return self.mode_manual
+        return super().mode_value(hvac_mode)
+
+    def save_plan(self, *, hvac_mode=None, target_temperature=None, fan_mode=None):
+        """Return the ordered writes for one change.
+
+        Unlike the thermostat, the fancoil reacts to every single write, so only the
+        states that belong to the requested change are sent:
+
+        * any ``setpoint`` write switches the device back to manual (= on), so
+          ``off`` and ``auto`` do not resend it
+        * ``heat``/``cool`` resend the setpoint only when it is a comfort value
+        * a new setpoint is followed by ``temporizzazione=1``, which makes the web
+          server forward it to the physical thermostat
+        * a fan change writes only the fan states
+        """
+        if fan_mode is not None:
+            return self.fan_writes(fan_mode)
+
+        if target_temperature is not None:
+            return [
+                self._setpoint_write(f"{float(target_temperature):.1f}"),
+                StateWrite(STATE_TIMER, "1", SAVE_GAP),
+            ]
+
+        if hvac_mode == HVACMode.OFF:
+            return [StateWrite(STATE_MODE, self.mode_off)]
+
+        if hvac_mode in (HVACMode.AUTO, HVACMode.HEAT_COOL):
+            season = (self.season_heat, self.season_cool)[self.is_cooling]
+            return [
+                StateWrite(STATE_REGULATION, season, SAVE_GAP),
+                StateWrite(STATE_MODE, self.mode_auto, SAVE_GAP),
+            ]
+
+        if hvac_mode in (HVACMode.HEAT, HVACMode.COOL):
+            writes = [
+                StateWrite(STATE_REGULATION, self.season_value(hvac_mode), SAVE_GAP),
+                StateWrite(STATE_MODE, self.mode_value(hvac_mode), SAVE_GAP),
+            ]
+            if self.number(STATE_SETPOINT) >= MIN_COMFORT_SETPOINT:
+                writes.append(self._setpoint_write(str(self.value(STATE_SETPOINT))))
             return writes
 
-        # the fan belongs into the parameter block, the mode stays last
-        split = len(writes)
-        for index, write in enumerate(writes):
-            if write.state in (STATE_CENTRALIZED, STATE_MODE):
-                split = index
-                break
-        return writes[:split] + fan + writes[split:]
+        return []
+
+    def _setpoint_write(self, value: str) -> StateWrite:
+        return StateWrite(STATE_SETPOINT, value, SAVE_GAP, optionals=SETPOINT_OPTIONALS)
